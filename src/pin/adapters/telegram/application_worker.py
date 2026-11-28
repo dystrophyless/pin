@@ -25,8 +25,9 @@ from pin.adapters.telegram.agenda import (
 )
 from pin.adapters.telegram.capture import PlanningAssistant, process_capture_application_job
 from pin.adapters.telegram.device_timezone import (
+    handle_device_timezone,
     handle_timezone_command,
-    handle_timezone_widget,
+    issue_timezone_mini_app,
     issue_timezone_widget,
 )
 from pin.adapters.telegram.home_zone_runtime import (
@@ -151,6 +152,7 @@ async def process_application_job(
     now: datetime,
     assistant: PlanningAssistant | None = None,
     payment_support_contact: str | None = None,
+    timezone_mini_app_url: str | None = None,
 ) -> None:
     """Apply one fenced work item and persist its reply request atomically."""
     if now.tzinfo is None or now.utcoffset() is None:
@@ -256,7 +258,7 @@ async def process_application_job(
         )
         if (
             actor is None
-            or actor[1] not in {"message", "callback_query", "widget_query"}
+            or actor[1] not in {"message", "callback_query", "widget_query", "web_app_data"}
             or not isinstance(message, dict)
         ):
             await complete_job(session, claim)
@@ -279,14 +281,16 @@ async def process_application_job(
         store = SqlAlchemyIdentityStore(session)
         preferences_before_update = await store.get_preferences(inbox.owner_id)
         agenda_reply: AgendaReply | None = None
-        if actor_kind == "widget_query":
-            result = await handle_timezone_widget(
+        if actor_kind in {"widget_query", "web_app_data"}:
+            submission = message.get("web_app_data") if actor_kind == "web_app_data" else message
+            result = await handle_device_timezone(
                 session,
                 store,
                 owner_id=inbox.owner_id,
                 profile=preferences_before_update,
-                data=message.get("data"),
+                data=submission.get("data") if isinstance(submission, dict) else None,
                 now=now.astimezone(UTC),
+                mini_app=actor_kind == "web_app_data",
             )
         elif actor_kind == "callback_query":
             callback_data = callback.get("data") if isinstance(callback, dict) else None
@@ -575,14 +579,23 @@ async def process_application_job(
         reply: AgendaReply | OnboardingReply | None = agenda_reply or result.reply
         reply_markup = await _reply_markup(session, store, inbox.owner_id, reply, now)
         if reply is not None:
-            widget_html = await issue_timezone_widget(
-                session,
-                store,
-                owner_id=inbox.owner_id,
-                result=result.onboarding,
-                first_start=preferences_before_update is None,
-                now=now,
-            )
+            widget_html = None
+            if timezone_mini_app_url is None:
+                widget_html = await issue_timezone_widget(
+                    session,
+                    store,
+                    owner_id=inbox.owner_id,
+                    result=result.onboarding,
+                    first_start=preferences_before_update is None,
+                    now=now,
+                )
+            elif result.onboarding.state == "device_timezone" and result.onboarding.preferences:
+                reply_markup = await issue_timezone_mini_app(
+                    session,
+                    url=timezone_mini_app_url,
+                    profile=result.onboarding.preferences,
+                    now=now,
+                )
             version = max(1, claim.conversation_sequence or 1)
             await add_outbox_event(
                 session,
@@ -774,6 +787,7 @@ async def run_application_worker(
     worker_id: str,
     assistant: PlanningAssistant | None = None,
     payment_support_contact: str | None = None,
+    timezone_mini_app_url: str | None = None,
 ) -> None:
     while True:
         try:
@@ -791,6 +805,7 @@ async def run_application_worker(
                 now=datetime.now(UTC),
                 assistant=assistant,
                 payment_support_contact=payment_support_contact,
+                timezone_mini_app_url=timezone_mini_app_url,
             )
         except Exception as error:
             logger.error(

@@ -6,7 +6,7 @@ The owner removed mandatory Telegram onboarding. A first valid private text upda
 
 Default reminders remain one calendar day and one elapsed hour before timed plans. Quiet hours default to 22:00–08:00 and evening review to 20:00 in the profile's zone. Users can change these values in /settings. AI still requires an explicit grant from /privacy. This grant activates an eligible trial once through Billing. See the [processing consent contract](SPEC-001_processing_consent.md).
 
-For private Telegram chats, offer an HTML Widget on the first /start, through /timezone, and at the home-zone step of /settings. It reads the named device time zone locally and submits it only after the user taps. Zone proposals remain subject to preference confirmation and the existing schedule-impact rules. Settings continue to accept manual zone input.
+In the private chat, /timezone offers the device time zone through an optional Telegram Mini App. The Mini App shows the city associated with the detected zone and a live clock. It returns the zone after the user confirms. On a default UTC profile with no saved plans that confirmation saves the initial zone. Other changes use the existing schedule-impact preview and confirmation. The manual city command and /settings accept zone input in chat.
 
 ## Owner scope amendment v0.21 — 2026-10-20
 

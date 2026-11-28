@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="referrer" content="no-referrer">
+    <meta name="color-scheme" content="light dark">
+    <title>Device time zone</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <main class="screen">
+      <section class="timezone-card" aria-labelledby="city">
+        <p class="eyebrow" id="zone-label">Device time zone</p>
+        <h1 id="city">—</h1>
+        <p class="iana" id="iana-zone">—</p>
+
+        <div class="clock" id="clock" aria-label="Current local time">
+          <time id="local-time">--:--:--</time>
+          <span class="offset" id="utc-offset">UTC±00:00</span>
+        </div>
+
+        <button class="confirm" id="confirm" type="button">
+          Use this time zone
+        </button>
+        <p class="status" id="status" role="status" aria-live="polite"></p>
+      </section>
+    </main>
+  </body>
+</html>

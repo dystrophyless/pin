@@ -1,11 +1,15 @@
-"""Bind a Telegram timezone widget to its current profile or settings step."""
+"""Apply an owner-confirmed time zone from Telegram."""
 
 from datetime import datetime, timedelta
+from urllib.parse import parse_qsl, urlencode, urlsplit
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from pin.adapters.telegram.home_zone_runtime import preview_home_zone_edit
+from pin.adapters.telegram.home_zone_runtime import (
+    preview_home_zone_edit,
+    set_initial_device_home_zone,
+)
 from pin.adapters.telegram.onboarding import DispatchDisposition, PrivateMessageResult
 from pin.adapters.telegram.presentation.callbacks import CallbackTokens, InvalidCallbackToken
 from pin.adapters.telegram.presentation.formatting import escape_markdown_v2
@@ -28,6 +32,7 @@ from pin.contexts.identity.domain.preferences import validate_home_zone
 
 _PROFILE_ACTION = "device_zone.profile"
 _DRAFT_ACTION = "device_zone.draft"
+_MINI_APP_ACTION = "device_zone.mini_app"
 
 
 async def handle_timezone_command(
@@ -60,6 +65,33 @@ async def handle_timezone_command(
         )
         return _timezone_reply(profile, text)
     return await _preview_timezone(session, identity, profile, zone, now)
+
+
+async def issue_timezone_mini_app(
+    session: AsyncSession,
+    *,
+    url: str,
+    profile: PreferencesSnapshot,
+    now: datetime,
+) -> dict[str, object]:
+    token = await CallbackTokens(SqlAlchemyCallbackTokenStore(session)).issue(
+        owner_id=profile.owner_id,
+        action=_MINI_APP_ACTION,
+        target_id="home_zone",
+        target_version=profile.version,
+        expires_at=now + timedelta(minutes=15),
+        now=now,
+    )
+    parsed = urlsplit(url)
+    params = dict(parse_qsl(parsed.query))
+    params.update(lang=profile.language, token=token)
+    launch_url = parsed._replace(query=urlencode(params)).geturl()
+    label = "Взять пояс с устройства" if profile.language == "ru" else "Use device time zone"
+    return {
+        "keyboard": [[{"text": label, "web_app": {"url": launch_url}}]],
+        "resize_keyboard": True,
+        "one_time_keyboard": True,
+    }
 
 
 async def issue_timezone_widget(
@@ -99,7 +131,7 @@ async def issue_timezone_widget(
     return render_timezone_widget(language, token)
 
 
-async def handle_timezone_widget(
+async def handle_device_timezone(
     session: AsyncSession,
     identity: IdentityStore,
     *,
@@ -107,6 +139,7 @@ async def handle_timezone_widget(
     profile: PreferencesSnapshot | None,
     data: object,
     now: datetime,
+    mini_app: bool = False,
 ) -> PrivateMessageResult:
     language = profile.language if profile else "en"
     draft = await identity.get_onboarding(owner_id)
@@ -118,8 +151,8 @@ async def handle_timezone_widget(
         if not separator or (zone != "UTC" and "/" not in zone):
             raise InvalidCallbackToken("missing named time zone")
         zone = validate_home_zone(zone)
-        versions = {_PROFILE_ACTION: profile.version}
-        if draft is not None and editing and draft.step == "home_zone":
+        versions = {(_MINI_APP_ACTION if mini_app else _PROFILE_ACTION): profile.version}
+        if not mini_app and draft is not None and editing and draft.step == "home_zone":
             versions[_DRAFT_ACTION] = draft.version
         binding = await CallbackTokens(SqlAlchemyCallbackTokenStore(session)).consume(
             token,
@@ -147,6 +180,14 @@ async def handle_timezone_widget(
             else "Could not accept the time zone. Reopen /timezone or continue in /settings."
         )
     else:
+        if mini_app and zone != profile.home_zone:
+            initial = await set_initial_device_home_zone(
+                session, identity, profile=profile, zone=zone, now=now
+            )
+            if initial is not None:
+                return PrivateMessageResult(
+                    DispatchDisposition.HANDLED, initial.onboarding, initial.reply
+                )
         return await _preview_timezone(session, identity, profile, zone, now)
     return _timezone_reply(profile, text)
 

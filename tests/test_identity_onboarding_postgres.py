@@ -9,9 +9,11 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
+from aiogram import Bot
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import func, select, text
@@ -25,6 +27,7 @@ from pin.adapters.telegram.ingress import (
     PostgresTelegramOwnerResolver,
     TelegramOwnerRecord,
     persist_update,
+    validate_update,
 )
 from pin.adapters.telegram.presentation.tokens import TelegramCallbackTokenRecord
 from pin.contexts.billing.api import SqlAlchemyAccessUsageStore
@@ -55,6 +58,7 @@ from pin.contexts.identity.infrastructure.models import (
     ProcessingConsentRecord,
 )
 from pin.contexts.identity.infrastructure.store import SqlAlchemyIdentityStore
+from pin.contexts.planning.infrastructure.models import PlanItemRecord
 from pin.persistence import run_local_async
 from pin.persistence.db import create_engine, create_session_factory
 from pin.platform.contracts import EventEnvelope
@@ -620,6 +624,130 @@ def test_private_timezone_widget_previews_and_confirms_device_zone(
                 assert profile is not None and profile.home_zone == "America/New_York"
                 assert profile.version == 3 and profile.reminder_calendar_days == 1
         finally:
+            await engine.dispose()
+
+    run_local_async(scenario)
+
+
+@pytest.mark.parametrize("has_saved_plan", [False, True])
+def test_private_timezone_mini_app_saves_initial_zone_or_previews_change(
+    onboarding_database: str, has_saved_plan: bool
+) -> None:
+    async def scenario() -> None:
+        engine = create_engine(onboarding_database)
+        sessions = create_session_factory(engine)
+        bot = Bot("712345678:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijk")
+        bot_id = 987654 + uuid4().int % 1_000_000
+        user_id = 1 + uuid4().int % (2**52 - 2)
+        now = datetime.now(UTC)
+        update_id = 0
+
+        async def dispatch(
+            actor: int = user_id, *, text: str | None = None, data: str | None = None
+        ) -> dict[str, object]:
+            nonlocal update_id
+            update_id += 1
+            fields = (
+                {"text": text} if text is not None
+                else {"web_app_data": {"data": data, "button_text": "Use device time zone"}}
+            )
+            update = validate_update(
+                {
+                    "update_id": update_id,
+                    "message": {
+                        "message_id": update_id,
+                        "date": int(now.timestamp()),
+                        "chat": {"id": actor, "type": "private"},
+                        "from": {"id": actor, "is_bot": False, "first_name": "Pin"},
+                        **fields,
+                    },
+                },
+                bot,
+            )
+            async with sessions() as session, session.begin():
+                receipt = await persist_update(
+                    session, bot_id=bot_id, payload=update,
+                    owner_resolver=PostgresTelegramOwnerResolver(),
+                )
+                assert receipt is not None and receipt.accepted
+            claim = await claim_application_job(sessions, worker_id="timezone-mini-app")
+            assert claim is not None
+            await process_application_job(
+                sessions, claim, now=now,
+                timezone_mini_app_url="https://app.example.test/timezone/?v=1",
+            )
+            async with sessions() as session:
+                event = await session.scalar(
+                    select(OutboxEvent).where(
+                        OutboxEvent.event_type == "telegram.reply.requested",
+                        OutboxEvent.causation_id == claim.job_id,
+                    )
+                )
+                assert event is not None
+                return cast(dict[str, object], event.payload["payload"])
+
+        def token_from(reply: dict[str, object]) -> str:
+            markup = cast(dict[str, object], reply["reply_markup"])
+            assert markup["one_time_keyboard"] is True
+            keyboard = cast(list[list[dict[str, dict[str, str]]]], markup["keyboard"])
+            url = urlsplit(keyboard[0][0]["web_app"]["url"])
+            params = parse_qs(url.query)
+            assert url.path == "/timezone/" and params["lang"] == ["en"] and params["v"] == ["1"]
+            return params["token"][0]
+
+        try:
+            start = await dispatch(text="/start")
+            assert "widget_html" not in start
+            assert "inline_keyboard" in cast(dict[str, object], start["reply_markup"])
+            entry = await dispatch(text="/timezone")
+            assert "widget_html" not in entry
+            token = token_from(entry)
+
+            async with sessions() as session, session.begin():
+                owner_id = await session.scalar(
+                    select(TelegramOwnerRecord.owner_id).where(
+                        TelegramOwnerRecord.bot_id == bot_id,
+                        TelegramOwnerRecord.telegram_user_id == user_id,
+                    )
+                )
+                assert owner_id is not None
+                if has_saved_plan:
+                    session.add(PlanItemRecord(owner_id=owner_id, title="A plan", kind="untimed"))
+
+            await dispatch(user_id + 1, text="/start")
+            foreign = await dispatch(user_id + 1, data=f"{token}|Asia/Almaty")
+            assert "Could not accept" in str(foreign["plain_text"])
+            invalid = await dispatch(data=f"{token}|Not/AZone")
+            assert "Could not accept" in str(invalid["plain_text"])
+
+            zone_reply = await dispatch(data=f"{token}|Asia/Almaty")
+            assert "Asia/Almaty" in str(zone_reply["plain_text"])
+            async with sessions() as session:
+                profile = await session.get(PreferencesRecord, owner_id)
+                assert profile is not None
+                if has_saved_plan:
+                    assert profile.home_zone == "UTC" and profile.version == 1
+                    assert "Confirm zone change" in str(zone_reply["reply_markup"])
+                else:
+                    assert profile.home_zone == "Asia/Almaty" and profile.version == 2
+                    assert "Time zone set" in str(zone_reply["plain_text"])
+                    assert "reply_markup" not in zone_reply
+
+            replay = await dispatch(data=f"{token}|Europe/London")
+            assert "Could not accept" in str(replay["plain_text"])
+            if not has_saved_plan:
+                returning_token = token_from(await dispatch(text="/timezone"))
+                same = await dispatch(data=f"{returning_token}|Asia/Almaty")
+                assert "already Asia/Almaty" in str(same["plain_text"])
+                returning_token = token_from(await dispatch(text="/timezone"))
+                preview = await dispatch(data=f"{returning_token}|Europe/London")
+                assert "Confirm zone change" in str(preview["reply_markup"])
+                async with sessions() as session:
+                    profile = await session.get(PreferencesRecord, owner_id)
+                    assert profile is not None and profile.home_zone == "Asia/Almaty"
+                    assert profile.version == 2
+        finally:
+            await bot.session.close()
             await engine.dispose()
 
     run_local_async(scenario)

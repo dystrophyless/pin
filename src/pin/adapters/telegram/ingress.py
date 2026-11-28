@@ -412,6 +412,10 @@ def private_actor(update: Mapping[str, Any]) -> tuple[int, str, str | None] | No
         kind = "speech_message" if isinstance(content, Mapping) else "message"
         if isinstance(message.get("successful_payment"), Mapping):
             kind = "successful_payment"
+        elif isinstance(message.get("web_app_data"), Mapping):
+            if sender.get("is_bot") is not False:
+                return None
+            kind = "web_app_data"
         return actor_id, kind, None
     return None
 

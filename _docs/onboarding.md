@@ -12,6 +12,12 @@ Webhook registrations that list specific update types must include `widget_query
 
 As of November 28, 2026, Telegram's Bot API maintainer reports that HTML Widgets cannot be enabled in production. Pin falls back to text if Telegram rejects a widget. `/timezone Almaty` and `/timezone Asia/Almaty` open a direct confirmation preview when the requested zone differs from the saved zone. Manually entered zones use the same validation and schedule protections as the device zone. [Telegram Bot API issue #947](https://github.com/tdlib/telegram-bot-api/issues/947#issuecomment-7132123307)
 
+## Time zone Mini App
+
+`/timezone` can offer a one-time Telegram keyboard button for the Mini App. Its single screen displays a representative city from the device's IANA zone and a live local clock. The user can close it or tap **Use this time zone**. Telegram returns the zone to the bot as a `web_app_data` message. The bot validates the zone and checks the short-lived token against the sender and current profile version. The first selection on a default UTC profile with no saved plans takes effect when the user taps the button. Other changes use the existing preview and confirmation in chat. The manual city command is also available.
+
+Serve [the static Mini App files](../mini_app/timezone/) on a publicly reachable HTTPS URL and set `PIN_TIMEZONE_MINI_APP_URL` in the app worker's runtime environment. Keep the three files together. The bot adds the user's language and an opaque launch token to the URL. The page uses the Telegram keyboard-button bridge to submit the zone, so it can use any approved static host. A local visual preview can be served with `python -m http.server 8817 --bind 127.0.0.1 --directory mini_app/timezone` and opened at `http://127.0.0.1:8817/?lang=ru`.
+
 `/privacy` shows the disclosure and the explicit grant or withdrawal action. Granting consent activates an eligible one-time trial in the same transaction. AI work still requires an authorized grant at ingress and processing time. Users resend a request rejected for missing consent. Read the [processing consent contract](specifications/SPEC-001_processing_consent.md) for authorization and recovery details.
 
 Planning reads the profile through Identity. Schedule validation uses `IdentityStore.lock_preferences(owner_id)` inside the caller's transaction to refresh and lock the profile. Telegram replies are appended as `telegram.reply.requested` outbox events with MarkdownV2, a plain-text fallback, and the source job ID.

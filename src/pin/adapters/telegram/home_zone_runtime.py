@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, time
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from pin.adapters.telegram.presentation.callbacks import CallbackBinding
@@ -41,6 +41,8 @@ from pin.contexts.planning.infrastructure.home_zone_change_models import (
 from pin.contexts.planning.infrastructure.home_zone_change_store import (
     SqlAlchemyHomeZoneChangeStore,
 )
+from pin.contexts.planning.infrastructure.models import PlanItemRecord
+from pin.contexts.planning.infrastructure.series_models import SeriesRecord
 
 HOME_ZONE_ACTIONS = frozenset(
     {
@@ -146,6 +148,58 @@ async def preview_home_zone_edit(
         return _stale_result(profile, None)
     return await _create_preview(
         session, identity, draft=changed, profile=profile, now=now, flow=flow,
+    )
+
+
+async def set_initial_device_home_zone(
+    session: AsyncSession,
+    identity: IdentityStore,
+    *,
+    profile: PreferencesSnapshot,
+    zone: str,
+    now: datetime,
+) -> HomeZoneRuntimeResult | None:
+    if profile.version != 1 or profile.home_zone != "UTC":
+        return None
+    current = await identity.lock_preferences(profile.owner_id)
+    if current is None or current.version != profile.version:
+        return _stale_result(current or profile, None)
+    # Planning locks the same preference row before saving schedules.
+    has_plans = await session.scalar(
+        select(
+            exists().where(PlanItemRecord.owner_id == profile.owner_id)
+            | exists().where(SeriesRecord.owner_id == profile.owner_id)
+        )
+    )
+    if has_plans:
+        return None
+    saved = await identity.save_preferences(
+        owner_id=profile.owner_id,
+        expected_version=profile.version,
+        preferences=Preferences(
+            language=profile.language,
+            home_zone=zone,
+            reminder_calendar_days=profile.reminder_calendar_days,
+            reminder_elapsed_hours=profile.reminder_elapsed_hours,
+            quiet_start=profile.quiet_start,
+            quiet_end=profile.quiet_end,
+            review_time=profile.review_time,
+            version=profile.version + 1,
+        ),
+    )
+    if saved is None:
+        return _stale_result(current, None)
+    handoff = HomeZoneChangeHandoff(
+        saved.owner_id, profile.home_zone, saved.home_zone, saved.version, now.astimezone(UTC)
+    )
+    text = (
+        f"Часовой пояс установлен — {saved.home_zone}."
+        if saved.language == "ru"
+        else f"Time zone set to {saved.home_zone}."
+    )
+    return HomeZoneRuntimeResult(
+        OnboardingResult("confirmed", preferences=saved, home_zone_change=handoff),
+        _reply(text),
     )
 
 

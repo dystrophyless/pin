@@ -65,6 +65,7 @@ class Settings(BaseModel):
     gateway_port: Annotated[int, Field(ge=1, le=65535)] = 8080
     openrouter_api_key: SecretStr | None = None
     payment_support_contact: str | None = None
+    timezone_mini_app_url: str | None = None
 
     @field_validator("bot_token")
     @classmethod
@@ -102,6 +103,24 @@ class Settings(BaseModel):
             raise ValueError("must be a configured contact handle or URL")
         return value.strip() if value is not None else None
 
+    @field_validator("timezone_mini_app_url")
+    @classmethod
+    def timezone_mini_app_https(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.fragment
+            or any(character.isspace() for character in value)
+        ):
+            raise ValueError("must be an HTTPS URL without credentials or a fragment")
+        return value
+
     @field_validator("database_url", mode="before")
     @classmethod
     def postgres_url_required(cls, value: str) -> str:
@@ -138,6 +157,7 @@ def load_settings(
         "gateway_port": "PIN_GATEWAY_PORT",
         "openrouter_api_key": "PIN_OPENROUTER_API_KEY",
         "payment_support_contact": "PIN_PAYMENT_SUPPORT_CONTACT",
+        "timezone_mini_app_url": "PIN_TIMEZONE_MINI_APP_URL",
     }
     values = {field: source[name] for field, name in names.items() if source.get(name)}
     if (

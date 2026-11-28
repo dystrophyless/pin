@@ -56,6 +56,7 @@ services:
       <<: *database-environment
       PIN_OPENROUTER_API_KEY: ${PIN_OPENROUTER_API_KEY:?Set PIN_OPENROUTER_API_KEY in the runtime environment}
       PIN_PAYMENT_SUPPORT_CONTACT: ${PIN_PAYMENT_SUPPORT_CONTACT:-}
+      PIN_TIMEZONE_MINI_APP_URL: ${PIN_TIMEZONE_MINI_APP_URL:-}
 
   delivery-worker:
     <<: *runtime
