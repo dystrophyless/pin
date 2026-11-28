@@ -38,9 +38,65 @@ jobs:
           docker compose --env-file deploy/.env.example --profile ops config --quiet
           COMPOSE_PROFILES=landing-https docker compose --env-file deploy/.env.example --profile ops config --quiet
 
-  deploy:
+  timezone-pages:
+    name: Publish the time zone Mini App
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: checks
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    concurrency:
+      group: pin-timezone-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    outputs:
+      url: ${{ steps.verify.outputs.url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Prepare the three public Mini App assets
+        run: |
+          mkdir -p "$RUNNER_TEMP/pin-timezone-pages"
+          install -m 0644 mini_app/timezone/{index.html,styles.css,app.js} \
+            "$RUNNER_TEMP/pin-timezone-pages/"
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: ${{ runner.temp }}/pin-timezone-pages
+      - name: Publish the Pages artifact
+        id: publish
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+      - name: Verify the public assets over HTTPS
+        id: verify
+        env:
+          PAGE_URL: ${{ steps.publish.outputs.page_url }}
+        run: |
+          set -euo pipefail
+          url="${PAGE_URL%/}/"
+          [[ "$url" == "https://dystrophyless.github.io/pin/" ]]
+          for attempt in {1..18}; do
+            matches=true
+            for asset in index.html styles.css app.js; do
+              if ! curl --fail --silent --show-error --max-time 10 \
+                "${url}${asset}?revision=${GITHUB_SHA}" | cmp --silent - "mini_app/timezone/$asset"; then
+                matches=false
+                break
+              fi
+            done
+            if [[ "$matches" == true ]]; then
+              echo "url=$url" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Pages did not serve the three expected Mini App assets" >&2
+          exit 1
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [checks, timezone-pages]
     runs-on: ubuntu-24.04
     environment: production
     concurrency:
@@ -65,11 +121,13 @@ jobs:
         env:
           LIGHTSAIL_INSTANCE_NAME: ${{ vars.LIGHTSAIL_INSTANCE_NAME }}
           LIGHTSAIL_INITIALIZE_EMPTY_DB: ${{ vars.LIGHTSAIL_INITIALIZE_EMPTY_DB }}
+          TIMEZONE_MINI_APP_URL: ${{ needs.timezone-pages.outputs.url }}
         shell: bash
         run: |
           set -Eeuo pipefail
           : "${LIGHTSAIL_INSTANCE_NAME:?Configure LIGHTSAIL_INSTANCE_NAME in the production environment}"
           : "${AWS_REGION:?Configure AWS_REGION in the production environment}"
+          [[ "$TIMEZONE_MINI_APP_URL" == "https://dystrophyless.github.io/pin/" ]]
 
           if ! jq -ne '
             [
@@ -207,7 +265,7 @@ jobs:
               "sudo -n /bin/sh /opt/pin/releases/${GITHUB_SHA}/deploy/initialize-ledger.sh ${GITHUB_SHA} --verified-empty-database"
           fi
           ssh "${ssh_opts[@]}" "$target" \
-            "sudo -n /bin/sh /opt/pin/releases/${GITHUB_SHA}/deploy/release.sh ${GITHUB_SHA}"
+            "sudo -n /bin/sh /opt/pin/releases/${GITHUB_SHA}/deploy/release.sh ${GITHUB_SHA} ${TIMEZONE_MINI_APP_URL}"
       - name: Verify and close temporary SSH firewall access
         if: ${{ always() && steps.deploy.outputs.changed == 'true' }}
         env:

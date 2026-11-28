@@ -1,9 +1,16 @@
 #!/bin/sh
 set -eu
 
-release_id=${1:?usage: release.sh RELEASE_ID}
+release_id=${1:?usage: release.sh RELEASE_ID [TIMEZONE_MINI_APP_URL]}
 case "$release_id" in
   *[!a-f0-9]*|'') echo "release id must be a lowercase git SHA" >&2; exit 2 ;;
+esac
+
+timezone_mini_app_url=${2:-}
+case "$timezone_mini_app_url" in
+  '') ;;
+  https://dystrophyless.github.io/pin/) export PIN_TIMEZONE_MINI_APP_URL="$timezone_mini_app_url" ;;
+  *) echo "unexpected time zone Mini App URL" >&2; exit 2 ;;
 esac
 
 release_dir="/opt/pin/releases/$release_id"
@@ -39,6 +46,11 @@ compose --profile ops run --rm retention pin-retention replay \
 # A restored database stays fenced until its reconciliation receipts are recorded.
 compose --profile ops run --rm operations pin-recovery check
 compose up -d --wait --wait-timeout 120
+
+if [ -n "$timezone_mini_app_url" ]; then
+  test "$(compose exec -T app-worker printenv PIN_TIMEZONE_MINI_APP_URL)" = "$timezone_mini_app_url"
+  echo "time zone Mini App URL verified in the app worker"
+fi
 
 # Compose waits for the database healthcheck, while the operational snapshot
 # verifies that all four long-running worker roles have begun heartbeating.
